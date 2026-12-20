@@ -2,6 +2,8 @@ name: Deploy packages to GitHub Pages
 
 on:
   workflow_dispatch:
+  repository_dispatch:
+    types: [package-built]
 
 permissions:
   contents: read
@@ -25,9 +27,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/keys" public
           cp -r static/* public/
-          [ -n "$BUILD_KEY" ] && printf '%s\n' "$BUILD_KEY" > "$RUNNER_TEMP/keys/build.key"
-          [ -n "$BUILD_KEY_APK_SEC" ] && printf '%s\n' "$BUILD_KEY_APK_SEC" > "$RUNNER_TEMP/keys/apk.pem"
-          exit 0
+          : "${BUILD_KEY:?Missing IPK signing key}" "${BUILD_KEY_APK_SEC:?Missing APK signing key}"
+          printf '%s\n' "$BUILD_KEY" > "$RUNNER_TEMP/keys/build.key"
+          printf '%s\n' "$BUILD_KEY_APK_SEC" > "$RUNNER_TEMP/keys/apk.pem"
 
       # apk/opkg-utils are Alpine-specific, so run the script in an Alpine container
       - name: Generate package repositories
@@ -39,8 +41,7 @@ jobs:
             alpine:3.23 sh -ec '
               apk add --no-cache curl jq bash python3 py3-cryptography openssl
               apk add --no-cache opkg-utils --repository "https://dl-cdn.alpinelinux.org/alpine/edge/testing"
-              [ -s /keys/build.key ] && export BUILD_KEY=/keys/build.key
-              [ -s /keys/apk.pem ] && export BUILD_KEY_APK_SEC=/keys/apk.pem
+              export BUILD_KEY=/keys/build.key BUILD_KEY_APK_SEC=/keys/apk.pem
               ./gen_packages.sh
             '
 
