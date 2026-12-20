@@ -1,196 +1,65 @@
 #!/bin/sh
+set -e
 
-#
-# OpenWRT
-#
+base=https://bin.magitrickle.dev/packages
+
+check_index() {
+  wget -qO- "$1" >/dev/null || {
+    echo "Не удалось загрузить индекс пакетов для $arch" >&2
+    exit 1
+  }
+}
+
+install_key() {
+  wget -qO "$2.tmp" "$1" && [ -s "$2.tmp" ] || {
+    rm -f "$2.tmp"
+    echo "Не удалось загрузить ключ репозитория" >&2
+    exit 1
+  }
+  mv "$2.tmp" "$2"
+}
 
 if [ -f /etc/openwrt_release ]; then
-  echo "Определена платформа OpenWRT"
-
-  if [ -f /bin/opkg ]; then
-    echo "Определен пакетный менеджер opkg"
-
-    found=0
-    opkg_repos=""
-
-    while read -r _ ARCH _; do
-      if [ "$ARCH" = "aarch64_cortex-a53" ] \
-      || [ "$ARCH" = "aarch64_cortex-a72" ] \
-      || [ "$ARCH" = "aarch64_cortex-a76" ] \
-      || [ "$ARCH" = "aarch64_generic" ] \
-      || [ "$ARCH" = "arm_arm1176jzf-s_vfp" ] \
-      || [ "$ARCH" = "arm_arm926ej-s" ] \
-      || [ "$ARCH" = "arm_cortex-a15_neon-vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a5_vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a7" ] \
-      || [ "$ARCH" = "arm_cortex-a7_neon-vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a7_vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a8_vfpv3" ] \
-      || [ "$ARCH" = "arm_cortex-a9" ] \
-      || [ "$ARCH" = "arm_cortex-a9_neon" ] \
-      || [ "$ARCH" = "arm_cortex-a9_vfpv3-d16" ] \
-      || [ "$ARCH" = "arm_fa526" ] \
-      || [ "$ARCH" = "arm_xscale" ] \
-      || [ "$ARCH" = "i386_pentium4" ] \
-      || [ "$ARCH" = "i386_pentium-mmx" ] \
-      || [ "$ARCH" = "loongarch64_generic" ] \
-      || [ "$ARCH" = "mips_24kc" ] \
-      || [ "$ARCH" = "mips_4kec" ] \
-      || [ "$ARCH" = "mips64el_mips64r2" ] \
-      || [ "$ARCH" = "mips64_mips64r2" ] \
-      || [ "$ARCH" = "mips64_octeonplus" ] \
-      || [ "$ARCH" = "mipsel_24kc_24kf" ] \
-      || [ "$ARCH" = "mipsel_24kc" ] \
-      || [ "$ARCH" = "mipsel_74kc" ] \
-      || [ "$ARCH" = "mipsel_mips32" ] \
-      || [ "$ARCH" = "mips_mips32" ] \
-      || [ "$ARCH" = "riscv64_generic" ] \
-      || [ "$ARCH" = "x86_64" ]; then
-        echo "Определена архитектура: $ARCH"
-        found=1
-        opkg_repos="${opkg_repos}src/gz magitrickle_${ARCH} https://bin.magitrickle.dev/packages/openwrt/snapshots-ipk/${ARCH}
-"
-      fi
-    done <<EOF
-$(/bin/opkg print-architecture)
-EOF
-
-    if [ "$found" -eq 0 ]; then
-      echo "Не найдено поддерживаемых архитектур" >&2
-      exit 1
-    fi
-
-    mkdir -p /etc/opkg
-    printf "%s\n" "$opkg_repos" > /etc/opkg/magitrickle.conf
-
+  . /etc/openwrt_release
+  arch="${DISTRIB_ARCH:?}"
+  if [ -x /bin/opkg ]; then
+    url="$base/openwrt/snapshots-ipk"
+    check_index "$url/$arch/Packages.gz"
     mkdir -p /etc/opkg/keys
-    wget -O /etc/opkg/keys/6cef96cd3b8f66b0 "https://bin.magitrickle.dev/packages/openwrt/snapshots-ipk/6cef96cd3b8f66b0.pub"
-
-    echo "Репозиторий успешно добавлен!"
-    echo "Не забудь выполнить \"opkg update && opkg install magitrickle\"!"
-
-    exit 0
-  elif [ -f /usr/bin/apk ]; then
-    echo "Определен пакетный менеджер apk"
-
-    APK_REPOS_FILE="/etc/apk/repositories.d/distfeeds.list"
-    if [ ! -f "${APK_REPOS_FILE}" ]; then
-      echo "Не удалось определить архитектуру" >&2
-      exit 1
-    fi
-
-    found=0
-    apk_repos=""
-
-    while IFS= read -r url; do
-      case "${url}" in
-        ""|\#*) continue ;;
-      esac
-      ARCH=$(echo "${url}" | sed -n 's|.*/\([^/]*\)/packages/packages\.adb$|\1|p')
-      if [ "$ARCH" = "aarch64_cortex-a53" ] \
-      || [ "$ARCH" = "aarch64_cortex-a72" ] \
-      || [ "$ARCH" = "aarch64_cortex-a76" ] \
-      || [ "$ARCH" = "aarch64_generic" ] \
-      || [ "$ARCH" = "arm_arm1176jzf-s_vfp" ] \
-      || [ "$ARCH" = "arm_arm926ej-s" ] \
-      || [ "$ARCH" = "arm_cortex-a15_neon-vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a5_vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a7" ] \
-      || [ "$ARCH" = "arm_cortex-a7_neon-vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a7_vfpv4" ] \
-      || [ "$ARCH" = "arm_cortex-a8_vfpv3" ] \
-      || [ "$ARCH" = "arm_cortex-a9" ] \
-      || [ "$ARCH" = "arm_cortex-a9_neon" ] \
-      || [ "$ARCH" = "arm_cortex-a9_vfpv3-d16" ] \
-      || [ "$ARCH" = "arm_fa526" ] \
-      || [ "$ARCH" = "arm_xscale" ] \
-      || [ "$ARCH" = "i386_pentium4" ] \
-      || [ "$ARCH" = "i386_pentium-mmx" ] \
-      || [ "$ARCH" = "loongarch64_generic" ] \
-      || [ "$ARCH" = "mips_24kc" ] \
-      || [ "$ARCH" = "mips_4kec" ] \
-      || [ "$ARCH" = "mips64el_mips64r2" ] \
-      || [ "$ARCH" = "mips64_mips64r2" ] \
-      || [ "$ARCH" = "mips64_octeonplus" ] \
-      || [ "$ARCH" = "mipsel_24kc_24kf" ] \
-      || [ "$ARCH" = "mipsel_24kc" ] \
-      || [ "$ARCH" = "mipsel_74kc" ] \
-      || [ "$ARCH" = "mipsel_mips32" ] \
-      || [ "$ARCH" = "mips_mips32" ] \
-      || [ "$ARCH" = "riscv64_generic" ] \
-      || [ "$ARCH" = "x86_64" ]; then
-        echo "Определена архитектура: $ARCH"
-        found=1
-        apk_repos="${apk_repos}https://bin.magitrickle.dev/packages/openwrt/snapshots-apk/${ARCH}/packages.adb
-"
-      fi
-    done < "${APK_REPOS_FILE}"
-
-    if [ "${found}" -eq 0 ]; then
-      echo "Не найдено поддерживаемых архитектур" >&2
-      exit 1
-    fi
-
-    mkdir -p /etc/apk/repositories.d
-    printf "%s\n" "$apk_repos" > /etc/apk/repositories.d/magitrickle.list
-
-    mkdir -p /etc/apk/keys
-    wget -O /etc/apk/keys/magitrickle.pem "https://bin.magitrickle.dev/packages/openwrt/snapshots-apk/magitrickle.pub.pem"
-
-    echo "Репозиторий успешно добавлен!"
-    echo "Не забудь выполнить \"apk update && apk add magitrickle\"!"
-
-    exit 0
+    install_key "$url/6cef96cd3b8f66b0.pub" /etc/opkg/keys/6cef96cd3b8f66b0
+    echo "src/gz magitrickle_$arch $url/$arch" > /etc/opkg/magitrickle.conf
+  elif [ -x /usr/bin/apk ]; then
+    url="$base/openwrt/snapshots-apk"
+    check_index "$url/$arch/packages.adb"
+    mkdir -p /etc/apk/keys /etc/apk/repositories.d
+    install_key "$url/magitrickle.pub.pem" /etc/apk/keys/magitrickle.pem
+    echo "$url/$arch/packages.adb" > /etc/apk/repositories.d/magitrickle.list
   else
-    echo "Не обнаружен ни один поддерживаемый пакетный менеджер" >&2
+    echo "Не найден opkg или apk" >&2
     exit 1
   fi
-fi
-
-#
-# Entware
-#
-
-if [ -f /opt/etc/entware_release ]; then
-  echo "Определена платформа Entware"
-
-  found=0
-  opkg_repos=""
-
-  while read -r _ ARCH _; do
-    if [ "$ARCH" = "aarch64-3.10" ] \
-    || [ "$ARCH" = "aarch64-3.10_kn" ] \
-    || [ "$ARCH" = "armv7-3.2" ] \
-    || [ "$ARCH" = "mips-3.4" ] \
-    || [ "$ARCH" = "mips-3.4_kn" ] \
-    || [ "$ARCH" = "mipsel-3.4" ] \
-    || [ "$ARCH" = "mipsel-3.4_kn" ]; then
-      echo "Определена архитектура: $ARCH"
-      found=1
-      opkg_repos="${opkg_repos}src/gz magitrickle_${ARCH} http://bin.magitrickle.dev/packages/entware/${ARCH}
-"
-    fi
+elif [ -f /opt/etc/entware_release ]; then
+  arch=""
+  while read -r _ candidate _; do
+    case "$candidate" in
+      aarch64-3.10_kn|mips-3.4_kn|mipsel-3.4_kn) arch="$candidate"; break ;;
+      aarch64-3.10|armv7-3.2|mips-3.4|mipsel-3.4|x64-3.2) arch="$candidate" ;;
+    esac
   done <<EOF
 $(/opt/bin/opkg print-architecture)
 EOF
-
-  if [ "$found" -eq 0 ]; then
-    echo "Не найдено поддерживаемых архитектур" >&2
+  if [ -z "$arch" ]; then
+    echo "Не найдена поддерживаемая архитектура Entware" >&2
     exit 1
   fi
 
+  url="http://bin.magitrickle.dev/packages/entware/$arch"
+  check_index "$url/Packages.gz"
   mkdir -p /opt/etc/opkg
-  printf "%s\n" "$opkg_repos" > /opt/etc/opkg/magitrickle.conf
-
-  echo "Репозиторий успешно добавлен!"
-  echo "Не забудь выполнить \"opkg update && opkg install magitrickle\"!"
-
-  exit 0
+  echo "src/gz magitrickle_$arch $url" > /opt/etc/opkg/magitrickle.conf
+else
+  echo "Не удалось определить платформу" >&2
+  exit 1
 fi
 
-#
-# Unknown
-#
-
-echo "Не удалось определить платформу" >&2
-exit 1
+echo "Репозиторий MagiTrickle для $arch добавлен."

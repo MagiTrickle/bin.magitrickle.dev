@@ -1,13 +1,10 @@
 #!/bin/bash
+set -euo pipefail
 
 WORK_DIR=$(pwd)
 
-if [ -z "${BUILD_KEY}" ]; then
-  BUILD_KEY="${WORK_DIR}/key-build"
-fi
-if [ -z "${BUILD_KEY_APK_SEC}" ]; then
-  BUILD_KEY_APK_SEC="${WORK_DIR}/private-key.pem"
-fi
+BUILD_KEY=${BUILD_KEY:-"$WORK_DIR/key-build"}
+BUILD_KEY_APK_SEC=${BUILD_KEY_APK_SEC:-"$WORK_DIR/private-key.pem"}
 PAGES_DIR="${WORK_DIR}/public"
 PACKAGES_DIR="${PAGES_DIR}/packages"
 ENTWARE_DIR="${PACKAGES_DIR}/entware"
@@ -15,65 +12,65 @@ OPENWRT_IPK_DIR="${PACKAGES_DIR}/openwrt/snapshots-ipk"
 OPENWRT_APK_DIR="${PACKAGES_DIR}/openwrt/snapshots-apk"
 
 download_latest_release() {
-  local repo="${1}"
+  local repo="$1" package="${1##*/}" url digest pattern
   local auth=()
-  [ -n "${GITHUB_TOKEN}" ] && auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-  while IFS= read -r link; do
-    curl -fLO "${auth[@]}" "${link}"
-  done < <(curl -fsS "${auth[@]}" "https://api.github.com/repos/${repo}/releases" \
-    | jq -r '[.[] | select(.draft | not)][0].assets[].browser_download_url')
+  [ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+
+  echo "Fetching stable packages from ${repo}"
+  curl -fsSL --retry 3 "${auth[@]}" "https://api.github.com/repos/${repo}/releases/latest" |
+    jq -er '.assets[] | select(.name | test("_(entware|openwrt(-[0-9.]+)?)_.*\\.(ipk|apk)$")) |
+            [.browser_download_url, .digest] | @tsv' |
+    while IFS=$'\t' read -r url digest; do
+      curl -fsSLO --retry 3 --max-time 300 "${url}"
+      if [[ "${digest}" == sha256:* ]]; then
+        echo "${digest#sha256:}  ${url##*/}" | sha256sum -c -
+      fi
+    done
+
+  # Release assets are uploaded in parallel. Don't replace a whole feed with an empty one.
+  for pattern in 'entware_*.ipk' 'openwrt*.ipk' 'openwrt*.apk'; do
+    if ! compgen -G "${package,,}_*_${pattern}" >/dev/null; then
+      echo "Missing $pattern in $repo" >&2
+      exit 1
+    fi
+  done
 }
 
-# Download packages
 DOWNLOAD_DIR=$(mktemp -d)
-cd "${DOWNLOAD_DIR}" || exit 1
+trap 'rm -rf "$DOWNLOAD_DIR"' EXIT
+cd "${DOWNLOAD_DIR}"
 download_latest_release "MagiTrickle/MagiTrickle"
+download_latest_release "MagiTrickle/mt-c"
 
-#
-# Entware
-#
-
-# Move packages to their architecture
-for ipk in "${DOWNLOAD_DIR}"/*_entware_*.ipk; do
-  cd "$(mktemp -d)" || exit 1
-  tar -xf "${ipk}"
-  mkdir -p control
-  tar -xf control.tar.* -C control
-  arch=$(grep '^Architecture:' control/control | awk '{print $2}')
-  dest="${ENTWARE_DIR}/${arch}"
-  mkdir -p "${dest}"
-  mv "${ipk}" "${dest}/"
+for ipk in *.ipk; do
+  arch=$(tar -xOf "${ipk}" ./control.tar.gz | tar -xzOf - ./control | awk '/^Architecture:/ {print $2}')
+  case "${ipk}" in
+    *_entware_*)
+      # The Entware SDK reports the base architecture for Keenetic too.
+      if [[ "${ipk}" == *_kn.ipk ]]; then
+        arch="${arch%_kn}_kn"
+      fi
+      dir="${ENTWARE_DIR}"
+      ;;
+    *_openwrt_*.ipk|*_openwrt-*.ipk) dir="${OPENWRT_IPK_DIR}" ;;
+  esac
+  if [[ ! "$arch" =~ ^[a-zA-Z0-9] || "$ipk" != *"_${arch}.ipk" ]]; then
+    echo "Unexpected architecture '$arch' in $ipk" >&2
+    exit 1
+  fi
+  mkdir -p "$dir/$arch"
+  mv "$ipk" "$dir/$arch/"
 done
 
-# Generate Packages files
-for arch in "${ENTWARE_DIR}"/*/; do
-  [[ ! -d "${arch}" ]] && continue
-  cd "${arch}" || continue
-  opkg-make-index . > Packages
-  gzip -9nc Packages > Packages.gz
-done
-
-#
-# OpenWRT
-#
-
-# Move packages to their architecture
-for ipk in "${DOWNLOAD_DIR}"/*_openwrt_*.ipk; do
-  cd "$(mktemp -d)" || exit 1
-  tar -xf "${ipk}"
-  mkdir -p control
-  tar -xf control.tar.* -C control
-  arch=$(grep '^Architecture:' control/control | awk '{print $2}')
-  dest="${OPENWRT_IPK_DIR}/${arch}"
-  mkdir -p "${dest}"
-  mv "${ipk}" "${dest}/"
-done
-
-for apk in "${DOWNLOAD_DIR}"/*_openwrt_*.apk; do
+for apk in *.apk; do
   adbdump=$(apk --allow-untrusted adbdump "${apk}")
-  arch=$(grep '^  arch:' <<< "${adbdump}" | head -1 | awk '{print $2}')
-  name=$(grep '^  name:' <<< "${adbdump}" | head -1 | awk '{print $2}')
-  version=$(grep '^  version:' <<< "${adbdump}" | head -1 | awk '{print $2}')
+  arch=$(awk '/^  arch:/ {print $2; exit}' <<< "${adbdump}")
+  name=$(awk '/^  name:/ {print $2; exit}' <<< "${adbdump}")
+  version=$(awk '/^  version:/ {print $2; exit}' <<< "${adbdump}")
+  if [[ ! "$arch" =~ ^[a-zA-Z0-9] || -z "$version" || "$apk" != "${name}_"*"_${arch}.apk" || "$version" == */* ]]; then
+    echo "Invalid package metadata: $apk" >&2
+    exit 1
+  fi
   dest="${OPENWRT_APK_DIR}/${arch}"
   mkdir -p "${dest}"
   mv "${apk}" "${dest}/${name}-${version}.apk"
@@ -89,10 +86,24 @@ if [ ! -s "${BUILD_KEY_APK_SEC}" ]; then
 fi
 
 # Generate Packages files
-for arch in "${OPENWRT_IPK_DIR}"/*/; do
-  [[ ! -d "${arch}" ]] && continue
-  cd "${arch}" || continue
-  opkg-make-index . > Packages
+for dir in "$ENTWARE_DIR"/* "$OPENWRT_IPK_DIR"/*; do
+  [[ -d "$dir" ]] || continue
+  cd "$dir"
+  opkg-make-index -f --checksum sha256 . > Packages
+  rm -f Packages.stamps
+  ipks=(*.ipk)
+  if [[ $(grep -c '^Package: ' Packages) != "${#ipks[@]}" ]]; then
+    echo "Incomplete IPK index in $dir" >&2
+    exit 1
+  fi
+  if [[ "$dir" == *_kn ]]; then
+    # Let opkg prefer the Keenetic feed even if both feeds are configured.
+    sed -i "s/^Architecture: .*/Architecture: ${dir##*/}/" Packages
+  fi
+  if [[ "$dir" == "$ENTWARE_DIR"/* ]]; then
+    gzip -9nc Packages > Packages.gz
+    continue
+  fi
 
   # Applying padding in "Packages" to workaround usign SHA-512 bug!
   case $(( (64 + $(stat -L -c%s Packages)) % 128 )) in
@@ -106,8 +117,7 @@ for arch in "${OPENWRT_IPK_DIR}"/*/; do
 done
 
 for arch in "${OPENWRT_APK_DIR}"/*/; do
-  [[ ! -d "${arch}" ]] && continue
-  cd "${arch}" || continue
+  cd "${arch}"
   apk --allow-untrusted mkndx --root . --sign "${BUILD_KEY_APK_SEC}" --output packages.adb ./*.apk
 done
 
